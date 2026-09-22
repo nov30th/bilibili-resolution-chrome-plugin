@@ -1,16 +1,22 @@
 // adapters/douyin-live.js
-// Site adapter for Douyin live rooms (live.douyin.com/<roomId>).
+// Site adapter for Douyin live rooms. Douyin serves the same room from two
+// URLs — live.douyin.com/<roomId> and www.douyin.com/root/live/<roomId> — and
+// both render the identical player, so this adapter claims both. See
+// common/douyin-url.js for why the second form exists.
 
 (function () {
   const ID = 'douyinLive';
   const TOGGLE_KEY = 'enableDouyinLive';
   const PLATFORM_MSG_KEY = 'platformDouyinLive';
-  const { runWithRetry, alive, t, defer, guard } = window.__resolutionRetry;
+  const { runWithRetry, t, defer } = window.__resolutionRetry;
+
+  // Bumped by teardown(). In-flight retries and deferred clicks compare the
+  // session they were started in against this, so nothing keeps poking the
+  // page after content.js hands the route to a different adapter.
+  let session = 0;
 
   function matches(loc) {
-    if (loc.host !== 'live.douyin.com') return false;
-    // Root `/` is the landing/list page, no player.
-    return loc.pathname.length > 1;
+    return window.__douyinUrl.isDouyinLive(loc);
   }
 
   function collectMenuItems(container) {
@@ -31,7 +37,7 @@
     return matched;
   }
 
-  function selectHighestLiveTier() {
+  function selectHighestLiveTier(mine) {
     const container = document.querySelector('.QualitySwitchNewPlugin');
     if (!container) {
       console.log(t('douyinLiveNotReady'));
@@ -47,6 +53,7 @@
     container.dispatchEvent(new MouseEvent('mouseenter', { view: window, bubbles: true }));
 
     defer(() => {
+      if (mine !== session) return;
       const items = collectMenuItems(container);
       // First item in DOM order = highest tier on Douyin's UI.
       const target = items[0];
@@ -65,17 +72,19 @@
   }
 
   function waitAndSelect() {
+    const mine = session;
     runWithRetry(() => {
       const container = document.querySelector('.QualitySwitchNewPlugin');
       if (!container) return false;
       // Wait until the dropdown's children have been rendered into the DOM.
       const selector = container.querySelector('[data-e2e="quality-selector"]');
       if (!selector || selector.children.length === 0) return false;
-      defer(() => selectHighestLiveTier(), 500);
+      defer(() => { if (mine === session) selectHighestLiveTier(mine); }, 500);
       return true;
     }, {
       intervalMs: 1000,
       maxRetries: 10,
+      isActive: () => mine === session,
       onRetry: (n, max, ms) => console.log(
         t('playerNotReadyRetry', [String(ms), String(n), String(max)])
       ),
@@ -86,32 +95,32 @@
   function init(config) {
     console.log(t('douyinPluginLoaded'));
     waitAndSelect();
+  }
 
-    // SPA: switching rooms via in-page navigation.
-    let lastUrl = location.href;
-    const titleEl = document.querySelector('head title');
-    if (titleEl) {
-      const urlObserver = new MutationObserver(guard(() => {
-        if (location.href !== lastUrl) {
-          lastUrl = location.href;
-          console.log(t('videoSwitchDetected'));
-          defer(() => waitAndSelect(), 2500);
-        }
-      }));
-      urlObserver.observe(titleEl, { childList: true, characterData: true, subtree: true });
-    }
+  // Same adapter, new room (content.js re-picks on every route change and only
+  // calls this when the adapter itself didn't change). The player re-mounts,
+  // so give it time before looking for the tier menu again.
+  function onRouteChange() {
+    const mine = session;
+    defer(() => { if (mine === session) waitAndSelect(); }, 2500);
+  }
+
+  function teardown() {
+    session++;
   }
 
   function selectHighest() {
     waitAndSelect();
   }
 
-  window.__resolutionAdapter = {
+  (window.__resolutionAdapters = window.__resolutionAdapters || []).push({
     id: ID,
     toggleKey: TOGGLE_KEY,
     platformMessageKey: PLATFORM_MSG_KEY,
     matches,
     init,
+    teardown,
+    onRouteChange,
     selectHighest
-  };
+  });
 })();

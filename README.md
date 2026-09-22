@@ -6,7 +6,7 @@
 
 - **哔哩哔哩**（`www.bilibili.com/video/*`）：视频自动选最高画质，可选是否启用大会员专属档位
 - **抖音视频**（`www.douyin.com/*`）：精选页 / 视频详情页 / 推荐流自动按播放器档位顺序选最高画质
-- **抖音直播**（`live.douyin.com/<roomId>`）：直播间自动切换到最高画质（原画 / 蓝光等）
+- **抖音直播**（`live.douyin.com/<roomId>` 与 `www.douyin.com/root/live/<roomId>`）：直播间自动切换到最高画质（原画 / 蓝光等）
 
 ### 主要特性
 
@@ -45,7 +45,7 @@
 
 - B站视频：`https://www.bilibili.com/video/BVxxxxx`
 - 抖音视频：`https://www.douyin.com/...`（首页推荐流、视频详情、精选页等）
-- 抖音直播：`https://live.douyin.com/<roomId>`
+- 抖音直播：`https://live.douyin.com/<roomId>`，以及从首页推荐流点进直播间时的 `https://www.douyin.com/root/live/<roomId>`
 
 打开 F12 控制台可看到适配器的运行日志。
 
@@ -76,7 +76,8 @@ bilibili-resolution-chrome-plugin/
 ├── manifest.json            # MV3 配置：host_permissions / content_scripts 路由
 ├── content.js               # 通用入口：读取存储、调度 adapter、监听 popup 消息
 ├── common/
-│   └── retry.js             # 共享重试、alive/defer/guard/t 辅助工具
+│   ├── retry.js             # 共享重试、alive/defer/guard/t 辅助工具
+│   └── douyin-url.js        # 抖音 URL 归类（直播间 / 视频），适配器与 popup 共用
 ├── adapters/
 │   ├── bilibili.js          # B站视频页适配器
 │   ├── douyin-video.js      # 抖音视频页适配器
@@ -94,15 +95,15 @@ bilibili-resolution-chrome-plugin/
 
 ## 工作原理
 
-1. **平台路由**：`manifest.json` 的 `content_scripts` 按 URL 分发，每个平台只加载对应适配器 + `content.js` + `common/retry.js`
-2. **适配器自注册**：各平台脚本把自己挂到 `window.__resolutionAdapter`，由 `content.js` 统一调度生命周期
+1. **注入按域名、选择按 URL**：`manifest.json` 的 `content_scripts` 按域名注入一个域可能用到的**全部**适配器；具体用哪个由 `content.js` 在运行时按当前 URL 决定。抖音直播间同时存在于 `live.douyin.com/<roomId>` 和 `www.douyin.com/root/live/<roomId>` 两个地址，而 MV3 只在文档加载时匹配一次，SPA 路由跳转不会补注入脚本，所以路由判定必须放在运行时
+2. **适配器自注册**：各平台脚本把自己 push 进 `window.__resolutionAdapters`，`content.js` 取第一个 `matches(location)` 为真的适配器并调度其生命周期（`init` / `teardown` / `onRouteChange`）
 3. **就绪检测**：通过 `runWithRetry` 反复探测播放器 / 清晰度容器是否渲染好，最多 10 次（每秒 1 次）
 4. **清晰度识别与选择**：
    - **B站**：扫描 `.bpx-player-ctrl-quality-menu-item`，按 `data-value` 选最大值；可选过滤 VIP 项
    - **抖音视频**：扫描 `.xgplayer-playclarity-setting .item`，跳过「智能/自动」，取 DOM 顺序第一个（最高档）
    - **抖音直播**：定位 `.QualitySwitchNewPlugin > [data-e2e="quality-selector"]`，取其子节点 DOM 顺序第一个（原画 > 蓝光 > 超清 > 高清 > 标清）
 5. **模拟交互**：通过 hover 展开菜单 → 模拟点击对应档位
-6. **SPA 切换感知**：观察 `<title>` 变化 / DOM mutation，路由切换后自动重新选择
+6. **SPA 切换感知**：`content.js` 统一监听 `<title>` 变化、`popstate` 与 1 秒轮询三路信号；URL 变了就重新挑适配器——换了适配器就卸载旧的、初始化新的（首页 → 直播间即走这条路），没换就通知它重新选择
 
 ## 注意事项
 
@@ -119,7 +120,7 @@ bilibili-resolution-chrome-plugin/
 
 ### 插件不工作？
 
-1. 确认 URL 匹配（B站需在 `/video/` 路径下，抖音直播需在 `live.douyin.com/<roomId>` 而非根路径）
+1. 确认 URL 匹配（B站需在 `/video/` 路径下，抖音直播需带房间号，`live.douyin.com/` 根路径没有播放器）
 2. 弹窗里检查对应平台开关是否开启
 3. F12 控制台查看是否有报错
 4. 尝试刷新页面
@@ -142,6 +143,13 @@ bilibili-resolution-chrome-plugin/
 3. 找带 `[bilibili]` / `[douyinVideo]` / `[douyinLive]` 标记的日志
 
 ## 更新日志
+
+### v1.3.0 (2026-09)
+
+- 🐛 修复从抖音首页推荐流点进直播间（`www.douyin.com/root/live/<roomId>`）不切清晰度：该地址由 SPA 路由渲染、不会跳转到 `live.douyin.com`，此前命中的是抖音视频适配器
+- ♻️ 适配器改为注册表模式，路由判定与 SPA 监听上移到 `content.js`，支持运行时切换适配器
+- ♻️ 新增 `common/douyin-url.js`，适配器与 popup 共用同一套 URL 归类规则
+- 🛡️ 适配器新增 `teardown()`，路由切换后旧适配器的重试与延迟点击不再残留
 
 ### v1.2.0 (2026-05)
 
@@ -170,8 +178,9 @@ bilibili-resolution-chrome-plugin/
 
 ### 架构要点
 
-- **单一职责适配器**：每个站点一个 `adapters/<site>.js`，通过 `window.__resolutionAdapter` 自注册
-- **平台路由由 manifest 完成**：每个页面只匹配一个 content_scripts 入口，运行时不需要 if-else 判定平台
+- **单一职责适配器**：每个站点一个 `adapters/<site>.js`，通过 `window.__resolutionAdapters` 注册表自注册
+- **注入与路由分离**：manifest 决定「这个域可能需要哪些适配器」，`content.js` 决定「此刻该用哪个」，因此 SPA 内跨形态跳转（视频流 ↔ 直播间）也能切换适配器
+- **URL 归类只有一处**：`common/douyin-url.js` 同时被 content script 和 popup 加载，保证弹窗状态与实际生效的适配器永远一致
 - **共享重试 / 守卫**：`common/retry.js` 提供 `runWithRetry`、`alive`、`defer`、`guard`、`t` 等工具
 
 ### 贡献

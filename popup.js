@@ -2,7 +2,9 @@
 // Manages per-platform toggle state, platform-aware status indicator,
 // and routes the manual-trigger button to the active tab's adapter.
 
-// Platform detection (mirrors adapters/<site>.js `matches()` logic).
+// Platform detection. Bilibili is matched here; the Douyin surfaces are
+// classified by common/douyin-url.js — the same file the content scripts use,
+// so the popup can never disagree with the adapter that actually ran.
 function detectPlatform(url) {
   if (!url) return null;
   try {
@@ -10,10 +12,10 @@ function detectPlatform(url) {
     if (u.host === 'www.bilibili.com' && u.pathname.startsWith('/video/')) {
       return { id: 'bilibili', toggleKey: 'enableBilibili', labelKey: 'platformBilibili' };
     }
-    if (u.host === 'live.douyin.com' && u.pathname.length > 1) {
+    if (window.__douyinUrl.isDouyinLive(u)) {
       return { id: 'douyinLive', toggleKey: 'enableDouyinLive', labelKey: 'platformDouyinLive' };
     }
-    if (u.host === 'www.douyin.com') {
+    if (window.__douyinUrl.isDouyinVideo(u)) {
       return { id: 'douyinVideo', toggleKey: 'enableDouyinVideo', labelKey: 'platformDouyinVideo' };
     }
   } catch (_) { /* ignore */ }

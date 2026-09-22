@@ -1,13 +1,18 @@
 // adapters/bilibili.js
 // Site adapter for Bilibili video pages.
-// Registers itself on window.__resolutionAdapter (singleton — only one
-// content_scripts entry matches per page, so there's no conflict).
+// Registers itself into window.__resolutionAdapters; content.js picks whichever
+// registered adapter claims the current URL and re-picks on route changes.
 
 (function () {
   const ID = 'bilibili';
   const TOGGLE_KEY = 'enableBilibili';
   const PLATFORM_MSG_KEY = 'platformBilibili';
-  const { runWithRetry, alive, t, defer, guard } = window.__resolutionRetry;
+  const { runWithRetry, t, defer, guard } = window.__resolutionRetry;
+
+  // Bumped by teardown() so in-flight retries and deferred clicks stop once
+  // the page is handed to another adapter.
+  let session = 0;
+  let playerObserver = null;
 
   function matches(loc) {
     return loc.host === 'www.bilibili.com'
@@ -58,8 +63,10 @@
       return true;
     }
 
+    const mine = session;
     qualityBtn.dispatchEvent(new MouseEvent('mouseenter', { view: window, bubbles: true, cancelable: true }));
     defer(() => {
+      if (mine !== session) return;
       targetItem.click();
       const txt = targetItem.querySelector('.bpx-player-ctrl-quality-text');
       console.log(t('switchedToQuality') + ':', txt?.innerText);
@@ -71,17 +78,19 @@
   let currentConfig = null;
 
   function waitAndSelect() {
+    const mine = session;
     runWithRetry(() => {
       const player = document.querySelector('.bpx-player-container');
       const qualityBtn = document.querySelector('.bpx-player-ctrl-quality');
       const qualityMenu = document.querySelector('.bpx-player-ctrl-quality-menu');
       if (!(player && qualityBtn && qualityMenu)) return false;
       // Player present — do a short settle, then attempt selection.
-      defer(() => selectHighestQuality(currentConfig), 1000);
+      defer(() => { if (mine === session) selectHighestQuality(currentConfig); }, 1000);
       return true;
     }, {
       intervalMs: 1000,
       maxRetries: 10,
+      isActive: () => mine === session,
       onRetry: (n, max, ms) => console.log(
         t('playerNotReadyRetry', [String(ms), String(n), String(max)])
       ),
@@ -95,7 +104,8 @@
 
     waitAndSelect();
 
-    const observer = new MutationObserver(guard((mutations) => {
+    const mine = session;
+    playerObserver = new MutationObserver(guard((mutations) => {
       for (const m of mutations) {
         if (m.type !== 'childList') continue;
         for (const node of m.addedNodes) {
@@ -105,25 +115,26 @@
             || (node.querySelector && node.querySelector('.bpx-player-container'))
           )) {
             console.log(t('playerDetected'));
-            defer(() => waitAndSelect(), 1000);
+            defer(() => { if (mine === session) waitAndSelect(); }, 1000);
             return;
           }
         }
       }
     }));
-    observer.observe(document.body, { childList: true, subtree: true });
+    playerObserver.observe(document.body, { childList: true, subtree: true });
+  }
 
-    let lastUrl = location.href;
-    const titleEl = document.querySelector('head title');
-    if (titleEl) {
-      const urlObserver = new MutationObserver(guard(() => {
-        if (location.href !== lastUrl) {
-          lastUrl = location.href;
-          console.log(t('videoSwitchDetected'));
-          defer(() => waitAndSelect(), 2000);
-        }
-      }));
-      urlObserver.observe(titleEl, { childList: true, characterData: true, subtree: true });
+  // Same adapter, new video (/video/BVxxx → /video/BVyyy).
+  function onRouteChange() {
+    const mine = session;
+    defer(() => { if (mine === session) waitAndSelect(); }, 2000);
+  }
+
+  function teardown() {
+    session++;
+    if (playerObserver) {
+      playerObserver.disconnect();
+      playerObserver = null;
     }
   }
 
@@ -137,13 +148,15 @@
     waitAndSelect();
   }
 
-  window.__resolutionAdapter = {
+  (window.__resolutionAdapters = window.__resolutionAdapters || []).push({
     id: ID,
     toggleKey: TOGGLE_KEY,
     platformMessageKey: PLATFORM_MSG_KEY,
     matches,
     init,
+    teardown,
+    onRouteChange,
     selectHighest,
     onConfigChange
-  };
+  });
 })();

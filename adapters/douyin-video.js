@@ -1,15 +1,21 @@
 // adapters/douyin-video.js
 // Site adapter for Douyin video pages (www.douyin.com).
-// Lenient mode: applies to every xgplayer instance found on the page.
+// Lenient mode: applies to every xgplayer instance found on the page, but
+// stands down on /root/live/<roomId> — those are live rooms rendered inside
+// the same SPA and belong to adapters/douyin-live.js.
 
 (function () {
   const ID = 'douyinVideo';
   const TOGGLE_KEY = 'enableDouyinVideo';
   const PLATFORM_MSG_KEY = 'platformDouyinVideo';
-  const { runWithRetry, alive, t, defer, guard } = window.__resolutionRetry;
+  const { runWithRetry, t, defer, guard } = window.__resolutionRetry;
+
+  // Bumped by teardown() — see the same note in adapters/douyin-live.js.
+  let session = 0;
+  let playerObserver = null;
 
   function matches(loc) {
-    return loc.host === 'www.douyin.com';
+    return window.__douyinUrl.isDouyinVideo(loc);
   }
 
   function selectForOne(settingEl) {
@@ -30,9 +36,11 @@
     // Already at this tier — do nothing.
     if (target.classList.contains('selected')) return false;
 
+    const mine = session;
     settingEl.dispatchEvent(new MouseEvent('mouseover', { view: window, bubbles: true }));
     settingEl.dispatchEvent(new MouseEvent('mouseenter', { view: window, bubbles: true }));
     defer(() => {
+      if (mine !== session) return;
       target.click();
       console.log(
         t('switchedToQualityDouyinVideo') + ':',
@@ -60,14 +68,16 @@
   }
 
   function waitAndSelect() {
+    const mine = session;
     runWithRetry(() => {
       if (!document.querySelector('.xgplayer-playclarity-setting')) return false;
       // Settle to let the menu populate.
-      defer(() => selectAll(), 500);
+      defer(() => { if (mine === session) selectAll(); }, 500);
       return true;
     }, {
       intervalMs: 1000,
       maxRetries: 10,
+      isActive: () => mine === session,
       onRetry: (n, max, ms) => console.log(
         t('playerNotReadyRetry', [String(ms), String(n), String(max)])
       ),
@@ -80,7 +90,8 @@
     waitAndSelect();
 
     // New cards/players added (feed scrolling, modal open) → re-apply.
-    const observer = new MutationObserver(guard((mutations) => {
+    const mine = session;
+    playerObserver = new MutationObserver(guard((mutations) => {
       for (const m of mutations) {
         if (m.type !== 'childList') continue;
         for (const node of m.addedNodes) {
@@ -88,26 +99,27 @@
           const hasPlayer = node.matches?.('.xgplayer-playclarity-setting')
             || node.querySelector?.('.xgplayer-playclarity-setting');
           if (hasPlayer) {
-            defer(() => selectAll(), 1500);
+            defer(() => { if (mine === session) selectAll(); }, 1500);
             return;
           }
         }
       }
     }));
-    observer.observe(document.body, { childList: true, subtree: true });
+    playerObserver.observe(document.body, { childList: true, subtree: true });
+  }
 
-    // SPA URL change (modal_id swap, route change) → re-apply.
-    let lastUrl = location.href;
-    const titleEl = document.querySelector('head title');
-    if (titleEl) {
-      const urlObserver = new MutationObserver(guard(() => {
-        if (location.href !== lastUrl) {
-          lastUrl = location.href;
-          console.log(t('videoSwitchDetected'));
-          defer(() => waitAndSelect(), 2000);
-        }
-      }));
-      urlObserver.observe(titleEl, { childList: true, characterData: true, subtree: true });
+  // Same adapter, new video (modal_id swap, feed route change). content.js
+  // only calls this when the route stayed on a video surface.
+  function onRouteChange() {
+    const mine = session;
+    defer(() => { if (mine === session) waitAndSelect(); }, 2000);
+  }
+
+  function teardown() {
+    session++;
+    if (playerObserver) {
+      playerObserver.disconnect();
+      playerObserver = null;
     }
   }
 
@@ -115,12 +127,14 @@
     waitAndSelect();
   }
 
-  window.__resolutionAdapter = {
+  (window.__resolutionAdapters = window.__resolutionAdapters || []).push({
     id: ID,
     toggleKey: TOGGLE_KEY,
     platformMessageKey: PLATFORM_MSG_KEY,
     matches,
     init,
+    teardown,
+    onRouteChange,
     selectHighest
-  };
+  });
 })();

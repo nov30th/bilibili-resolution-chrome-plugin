@@ -51,9 +51,14 @@
   // false-y, up to `maxRetries` times. `attempt` may return true (done) or
   // false (not yet — retry). On success, `onSuccess(attemptIndex)` fires once.
   // On final failure, `onTimeout()` fires once.
+  //
+  // `isActive` (optional) is checked before every tick: once it returns false
+  // the loop stops silently. Adapters use it to abandon an in-flight retry
+  // after a SPA route change handed the page to a different adapter.
   function runWithRetry(attempt, options) {
     const intervalMs = options?.intervalMs ?? 1000;
     const maxRetries = options?.maxRetries ?? 10;
+    const isActive = options?.isActive || (() => true);
     const onSuccess = options?.onSuccess || (() => {});
     const onRetry = options?.onRetry || (() => {});
     const onTimeout = options?.onTimeout || (() => {});
@@ -61,6 +66,7 @@
     let count = 0;
     const tick = () => {
       if (!alive()) return; // orphaned content script — stop quietly
+      if (!isActive()) return; // adapter was torn down — stop quietly
       let ok = false;
       try {
         ok = attempt(count);
